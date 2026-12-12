@@ -11,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "components" / "EzQuizApp.tsx"
+ARENA = ROOT / "components" / "QuizArena.tsx"
 CSS = ROOT / "app" / "globals.css"
 
 
@@ -50,12 +51,11 @@ class QuizEditorQuestionField(unittest.TestCase):
         self.assertIn("required", block, "Textarea pertanyaan harus required.")
 
     def test_question_newlines_are_preserved_in_student_player(self):
-        match = re.search(
-            r'<h3 className="([^"]*)whitespace-pre-wrap[^"]*">\{displayMultilineText\(question\.q\)\}</h3>',
-            self.source,
-        )
-        self.assertIsNotNone(match, "Teks soal di QuizPlayer tidak ditemukan.")
-        self.assertIn("animate-pop-in", match.group(1), "Teks soal harus tetap ikut animasi masuk.")
+        arena = ARENA.read_text(encoding="utf-8")
+        self.assertIn("whitespace-pre-wrap", arena, "Teks soal di arena kuis harus mempertahankan baris baru.")
+        self.assertIn("multiline(question.q)", arena, "Teks soal harus dirender lewat helper multiline.")
+        self.assertIn("animate-pop-in", arena, "Kartu soal harus ikut animasi masuk.")
+        self.assertIn('href="/dashboard"', arena, "Arena harus punya jalan kembali ke dashboard.")
 
 
 class StudentMotionPack(unittest.TestCase):
@@ -82,7 +82,7 @@ class StudentMotionPack(unittest.TestCase):
 
     def setUp(self):
         self.css = CSS.read_text(encoding="utf-8")
-        self.source = APP.read_text(encoding="utf-8")
+        self.source = APP.read_text(encoding="utf-8") + ARENA.read_text(encoding="utf-8")
 
     def test_every_new_animation_is_defined_in_css(self):
         for name in self.NEW_ANIMATIONS:
@@ -131,12 +131,18 @@ class StudentMotionPack(unittest.TestCase):
             self.assertIn(
                 cls,
                 self.source,
-                "Kelas '%s' belum dipakai di EzQuizApp.tsx." % cls,
+                "Kelas '%s' belum dipakai di komponen murid." % cls,
             )
 
+    def test_arena_timer_starts_after_student_clicks_start(self):
+        self.assertIn('/start/${assignmentId}', self.source)
+        self.assertIn('"starting"', self.source)
+        self.assertIn('busyRef', self.source)
+
     def test_confetti_and_burst_are_in_play_for_correct_answers(self):
-        self.assertIn("ConfettiBurst", self.source, "Konfeti jawaban benar belum ada.")
+        self.assertIn("Confetti", self.source, "Konfeti jawaban benar belum ada.")
         self.assertIn("burst-ring", self.source, "Cincin ledakan jawaban benar belum ada.")
+        self.assertIn("arena-confetti", self.css, "Animasi konfeti arena belum ada di CSS.")
 
     def test_reduced_motion_still_respected(self):
         self.assertIn(

@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -11,8 +12,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  CircleHelp,
-  Clock3,
   Copy,
   Crown,
   Flame,
@@ -24,7 +23,6 @@ import {
   LoaderCircle,
   LogOut,
   Pencil,
-  Play,
   Plus,
   Rocket,
   Search,
@@ -53,7 +51,6 @@ type Leader = { name: string; xp: number };
 type View = "home" | "quizzes" | "students" | "assignments" | "history";
 type ModalName = "student" | "quiz" | "assign" | "edit" | "history-detail" | "student-detail" | null;
 type ApiError = Error & { status?: number };
-type QuizAnswer = { isCorrect: boolean; correctAnswer: number; gain: number; xp: number; streak: number; finished: boolean; correct: number; total: number; nextQuestion: number; explanation?: string; answeredCount?: number; unansweredCount?: number };
 type AnswerRec = { selected: number | null; isCorrect: boolean; gain: number };
 type HistoryEntry = { assignmentId: number; quizId: number; title: string; desc: string; timePerQ: number; dueDate: string | null; resultId: number; correct: number; total: number; earnedXP: number; completedAt: string; questions: Question[]; answers: AnswerRec[] };
 type TeacherAssignment = { assignmentId: number; quizId: number; studentId: number; studentName: string; studentUsername: string; dueDate: string | null; earnedXP: number | null; resultCorrect: number | null; resultTotal: number | null; completedAt: string | null; isAttempting: boolean; status?: AssignmentStatus };
@@ -395,15 +392,6 @@ function Avatar({ name, small = false }: { name: string; small?: boolean }) {
   return <span className={cx("grid shrink-0 place-items-center rounded-xl bg-[#27282e] font-extrabold text-white", small ? "size-[31px] text-[9px]" : "size-10 text-[11px]")}>{initials(name)}</span>;
 }
 
-function ConfettiBurst({ active }: { active: boolean }) {
-  if (!active) return null;
-  const pieces = [
-    ["#ff6846", "-42px", "-58px", "-25deg"], ["#7b6bea", "-18px", "-76px", "35deg"],
-    ["#f2b84b", "18px", "-70px", "75deg"], ["#4bb77c", "45px", "-48px", "-40deg"],
-    ["#ef8b78", "-58px", "-22px", "55deg"], ["#6ba7e8", "58px", "-18px", "-65deg"],
-  ] as const;
-  return <span className="pointer-events-none absolute inset-1/2 z-20" aria-hidden="true">{pieces.map(([color, dx, dy, rot], index) => <i key={index} className="confetti-bit" style={{ backgroundColor: color, "--dx": dx, "--dy": dy, "--rot": rot } as React.CSSProperties} />)}</span>;
-}
 
 function StudentSparkles() {
   return <span className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
@@ -549,125 +537,9 @@ function QuizEditor({ onSubmit, busy, initial }: { onSubmit: (values: Record<str
   </form>;
 }
 
-type PlayerAssignment = Quiz & { currentQuestion: number; totalQuestions: number; attemptXP: number; streak: number; serverNow?: number; questionStartedAt?: number; timePerQuestion?: number };
-
-function questionDeadline(payload: PlayerAssignment) {
-  const clientNow = Date.now();
-  const perQuestion = typeof payload.timePerQuestion === "number" ? payload.timePerQuestion : payload.timePerQ;
-  if (typeof payload.serverNow === "number" && typeof payload.questionStartedAt === "number") {
-    return clientNow + Math.max(0, (payload.questionStartedAt + perQuestion) * 1000 - payload.serverNow * 1000);
-  }
-  return clientNow + perQuestion * 1000;
-}
-
-function QuizPlayer({ assignmentId, onClose, onFinish }: { assignmentId: number; onClose: () => void; onFinish: (result: QuizAnswer) => void }) {
-  const [assignment, setAssignment] = useState<PlayerAssignment | null>(null);
-  const [deadline, setDeadline] = useState<number | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState<QuizAnswer | null>(null);
-  const [selectedAnswer, setSelectedAnswer] = useState<number | null>(null);
-  const [started, setStarted] = useState(false);
-  const [error, setError] = useState("");
-  const [showExit, setShowExit] = useState(false);
-  const autoSubmitRef = useRef<number | null>(null);
-  const question = assignment?.questions[0];
-  const remaining = deadline === null ? 0 : Math.max(0, Math.ceil((deadline - nowMs) / 1000));
-  const feedbackExplanation = feedback ? feedback.explanation?.trim() || question?.explanation?.trim() || undefined : undefined;
-
-  const applyAssignment = useCallback((result: { assignment: PlayerAssignment; serverNow?: number; questionStartedAt?: number; timePerQuestion?: number }) => {
-    const next = { ...result.assignment, serverNow: result.serverNow, questionStartedAt: result.questionStartedAt, timePerQuestion: result.timePerQuestion ?? result.assignment.timePerQ };
-    setAssignment(next);
-    setDeadline(questionDeadline(next));
-    setNowMs(Date.now());
-  }, []);
-
-  const loadAssignment = useCallback(async () => {
-    const result = await api<{ assignment: PlayerAssignment; serverNow?: number; questionStartedAt?: number; timePerQuestion?: number }>(`/quiz/${assignmentId}`);
-    applyAssignment(result);
-  }, [applyAssignment, assignmentId]);
-
-  useEffect(() => { let cancelled = false; api<{ assignment: PlayerAssignment; serverNow?: number; questionStartedAt?: number; timePerQuestion?: number }>(`/quiz/${assignmentId}`).then((result) => { if (!cancelled) applyAssignment(result); }).catch((cause: Error) => { if (!cancelled) setError(cause.message); }); return () => { cancelled = true; }; }, [applyAssignment, assignmentId]);
-
-  const answer = useCallback(async (selected: number) => {
-    if (!assignment || submitting || feedback) return;
-    setSubmitting(true);
-    try {
-      const result = await api<QuizAnswer>(`/answer/${assignmentId}`, { answer: selected, question_index: assignment.currentQuestion });
-      if (result.finished) { onFinish(result); return; }
-      setSelectedAnswer(selected);
-      setFeedback(result);
-    } catch (cause) {
-      setError((cause as Error).message);
-    } finally {
-      setSubmitting(false);
-    }
-  }, [assignment, assignmentId, feedback, onFinish, submitting]);
-
-  async function continueQuiz() {
-    setSubmitting(true);
-    try {
-      await loadAssignment();
-      setSelectedAnswer(null);
-      setFeedback(null);
-    } catch (cause) {
-      setError((cause as Error).message);
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function abandonQuiz() {
-    setSubmitting(true);
-    try {
-      const result = await api<QuizAnswer>(`/abandon/${assignmentId}`, {}, "POST");
-      onFinish(result);
-    } catch (cause) {
-      setError((cause as Error).message);
-      setShowExit(false);
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  useEffect(() => {
-    if (!started || !assignment || feedback || error || showExit) return;
-    const timer = window.setInterval(() => setNowMs(Date.now()), 250);
-    return () => window.clearInterval(timer);
-  }, [assignment, error, feedback, showExit, started]);
-
-  useEffect(() => {
-    if (!started || !assignment || deadline === null || feedback || error || showExit || submitting) return;
-    if (remaining > 0) return;
-    if (autoSubmitRef.current === assignment.currentQuestion) return;
-    autoSubmitRef.current = assignment.currentQuestion;
-    void answer(-1);
-  }, [answer, assignment, deadline, error, feedback, remaining, showExit, started, submitting]);
-
-  if (showExit) return <Dialog title="Selesaikan kuis sekarang?" subtitle="Jawaban yang sudah terkumpul akan disimpan dan dinilai. Soal yang belum dijawab dianggap salah. Kamu bisa melihat pembahasannya di Riwayat Kuis." onClose={() => setShowExit(false)}><div className="mt-6 flex gap-3"><Button variant="secondary" className="flex-1" onClick={() => setShowExit(false)}>Lanjutkan</Button><Button className="flex-1" disabled={submitting} onClick={() => void abandonQuiz()}>{submitting ? <LoaderCircle size={14} className="animate-spin" /> : "Selesaikan sekarang"}</Button></div></Dialog>;
-  return <div className="fixed inset-0 z-50 grid items-end justify-items-center bg-[#111217]/65 p-0 backdrop-blur-sm sm:items-center sm:p-5"><section className="animate-scale-in relative max-h-[96vh] w-full max-w-[610px] overflow-y-auto rounded-t-[24px] bg-white p-6 sm:rounded-[24px] sm:p-9">
-    <button type="button" onClick={() => { if (started) setShowExit(true); else onClose(); }} aria-label="Tutup kuis" className="absolute right-5 top-5 grid size-9 place-items-center rounded-xl bg-[#f3f3f4] text-[#777780]"><X size={17} /></button>
-    {error ? <div className="grid min-h-[300px] content-center justify-items-center text-center"><span className="grid size-12 place-items-center rounded-2xl bg-[#fff0eb] text-[#ee6949]"><CircleHelp size={22} /></span><p role="alert" className="mt-4 max-w-sm text-[13px] font-semibold text-[#45464d]">{error}</p><Button className="mt-5" onClick={onClose}>Kembali</Button></div> : !assignment ? <div className="grid min-h-[350px] place-items-center"><LoaderCircle className="animate-spin text-[#ff6846]" size={28} /></div> : !started ? <div className="py-6 text-center"><span className="mx-auto grid size-16 place-items-center rounded-2xl bg-[#fff0eb] text-[#ff6846] shadow-lg"><Rocket size={30} /></span><div className="mt-6"><SectionLabel>SIAP BERLATIH?</SectionLabel></div><h2 className="mt-2 text-[24px] font-black tracking-tight text-[#22232a]">{assignment.title}</h2><p className="mt-2 text-[12px] text-[#787882]">{assignment.desc || "Selesaikan tantangan ini untuk kumpulkan XP."} · {assignment.totalQuestions} soal · {assignment.timePerQ} dtk/soal</p><div className="mt-8 flex gap-3"><Button variant="secondary" className="flex-1" onClick={onClose}>Batal</Button><Button className="flex-1 !py-3" onClick={() => setStarted(true)}><Play size={15} fill="currentColor" /> Start Now</Button></div></div> : !question ? <div className="grid min-h-[350px] place-items-center"><LoaderCircle className="animate-spin text-[#ff6846]" size={28} /></div> : <>
-      <div className="pr-10"><SectionLabel>SESI LATIHAN</SectionLabel><h2 className="mt-1 text-[17px] font-extrabold text-[#2a2b31]">{assignment.title}</h2></div>
-      <div className="mt-6 h-2 overflow-hidden rounded-full bg-[#f0f0f2]"><div className="progress-sheen h-full rounded-full bg-[#ff6846] transition-all duration-500" style={{ width: `${((assignment.currentQuestion + (feedback ? 1 : 0)) / assignment.totalQuestions) * 100}%` }} /></div>
-      <div className="mt-4 flex justify-between text-[9px] font-extrabold tracking-[.8px] text-[#9d9da5]"><span>SOAL {assignment.currentQuestion + 1} DARI {assignment.totalQuestions}</span><span className="flex items-center gap-1 text-[#cb922d]"><Zap size={12} fill="currentColor" />{assignment.attemptXP} XP</span></div>
-      <h3 className="mt-8 animate-pop-in whitespace-pre-wrap text-[22px] font-black leading-snug tracking-[-.5px] text-[#25262c] sm:text-[27px]">{displayMultilineText(question.q)}</h3>
-      {question.image ? <QuizImage src={question.image} alt="Gambar soal" className="mt-4 max-h-56 w-full rounded-2xl border border-[#ececef] object-cover shadow-sm" /> : null}
-      <div className="relative mt-6 grid gap-2.5">{feedback?.isCorrect ? <><span key={`xp-${assignment.currentQuestion}`} aria-hidden="true" className="animate-xp-float pointer-events-none absolute -top-2 right-2 z-10 rounded-full bg-[#ffe9a8] px-3 py-1.5 text-[12px] font-black text-[#9a6a0a] shadow-lg">+{feedback.gain} XP{feedback.streak >= 3 ? ` · Streak x${feedback.streak}` : ""}</span><span className="burst-ring" aria-hidden="true" /><ConfettiBurst active /></> : null}{question.options.map((option, index) => { const correct = feedback?.correctAnswer === index; const wrong = !!feedback && !feedback.isCorrect && selectedAnswer === index; const img = question.optionImages && question.optionImages[index] ? question.optionImages[index] : null; return <button key={`${option}-${index}`} style={{ animationDelay: `${index * 65}ms` }} type="button" disabled={submitting || !!feedback} onClick={() => void answer(index)} className={cx("animate-option-pop flex w-full items-center gap-3 rounded-xl border px-3.5 py-3 text-left text-[12px] font-bold transition hover:border-[#ff927a] hover:bg-[#fff8f5] disabled:cursor-default", index % 2 === 0 ? "animate-slide-left" : "animate-slide-right", correct && feedback ? "animate-correct border-[#70c99b] bg-[#edfbf3] text-[#24754b]" : wrong ? "animate-wrong border-[#e98b83] bg-[#fff1ef] text-[#ad443d]" : "border-[#e7e7ea] bg-white text-[#494a52]")}><span className={cx("grid size-8 shrink-0 place-items-center rounded-lg text-[10px] font-extrabold", correct && feedback ? "bg-[#d5f3e1] text-[#238253]" : wrong ? "bg-[#ffe0dc] text-[#b7463e]" : "bg-[#f4f4f5] text-[#777880]")}>{String.fromCharCode(65 + index)}</span><span className="flex-1">{img ? <QuizImage src={img} alt={`Gambar pilihan ${String.fromCharCode(65 + index)}`} className="mb-1.5 max-h-32 w-full rounded-lg border border-[#ececef] object-cover" /> : null}{option}</span>{correct && feedback && <CheckCircle2 size={16} />}</button>; })}</div>
-      {feedback && <div role="status" className={cx("animate-enter mt-4 rounded-xl px-4 py-3 text-center text-[11px] font-extrabold", feedback.isCorrect ? "bg-[#eaf8f0] text-[#268455]" : "bg-[#fff0ee] text-[#b54740]")}>{feedback.isCorrect ? `Jawaban benar! +${feedback.gain} XP` : "Belum tepat, tetap semangat!"}{feedback.isCorrect && feedback.streak >= 3 ? <span className="animate-streak ml-2 inline-flex items-center gap-1 rounded-full bg-[#ffe9a8] px-2 py-0.5 text-[10px] font-black text-[#9a6a0a]">🔥 x{feedback.streak}</span> : null}</div>}
-      {feedback && feedbackExplanation ? <div className="animate-enter mt-3 flex items-start gap-2.5 rounded-xl border border-[#e8e4ff] bg-[#f5f3ff] p-3.5 text-[11px] text-[#483d8b]"><span className="grid size-6 shrink-0 place-items-center rounded-lg bg-[#e0dbff] text-[#6350e5]"><Lightbulb size={14} /></span><div><b className="block font-extrabold">Penjelasan</b><p className="mt-0.5 leading-relaxed">{feedbackExplanation}</p></div></div> : null}
-      <div className={cx("mt-5 flex items-center justify-center gap-2 text-[10px] font-bold", remaining <= 5 && !feedback ? "text-[#e6533b]" : "text-[#9999a0]")}><Clock3 size={14} className={cx(remaining <= 5 && !feedback && "animate-timer-urgent text-[#e6533b]")} />{submitting ? "Memeriksa jawaban..." : remaining > 0 ? `${remaining} detik tersisa` : "Waktu habis — dikirim tanpa jawaban"}</div>
-      {feedback && <Button className="mt-4 w-full" disabled={submitting} onClick={() => void continueQuiz()}>{submitting ? <LoaderCircle size={14} className="animate-spin" /> : <>Lanjut ke soal berikutnya <ArrowRight size={14} /></>}</Button>}
-    </>}
-  </section></div>;
-}
-
-function FinishDialog({ result, onClose }: { result: QuizAnswer; onClose: () => void }) {
-  const percent = Math.round((result.correct / result.total) * 100);
-  return <Dialog title={percent === 100 ? "Sempurna!" : "Kerja bagus!"} subtitle={`Kamu menjawab benar ${result.correct} dari ${result.total} soal.`} eyebrow="TANTANGAN SELESAI" onClose={onClose}><div className="animate-pop-in relative mt-7 grid justify-items-center overflow-hidden rounded-2xl bg-[#fff7e8] px-6 py-7"><StudentSparkles /><span className={cx("relative z-10 grid size-16 place-items-center rounded-[20px] bg-[#ffe7b0] text-[#c98c22]", percent === 100 && "animate-glow")}><span className={percent === 100 ? "animate-crown" : "animate-float-soft"}>{percent === 100 ? <Trophy size={29} /> : <Award size={29} />}</span></span><strong className="animate-count relative z-10 mt-3 text-[37px] font-black tracking-[-1.5px] text-[#cb922d]">+{result.xp}<small className="ml-1 text-[15px]">XP</small></strong><span className="relative z-10 text-[10px] font-bold text-[#a89369]">{percent}% jawaban benar</span>{percent === 100 && <ConfettiBurst active />}</div><Button className="mt-5 w-full" onClick={onClose}>Kembali ke dashboard <ArrowRight size={14} /></Button></Dialog>;
-}
 
 export default function EzQuizApp() {
+  const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [view, setView] = useState<View>("home");
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
@@ -686,8 +558,6 @@ export default function EzQuizApp() {
   const [modal, setModal] = useState<ModalName>(null);
   const [editingQuiz, setEditingQuiz] = useState<Quiz | null>(null);
   const [assignQuizId, setAssignQuizId] = useState<number | null>(null);
-  const [playingId, setPlayingId] = useState<number | null>(null);
-  const [finished, setFinished] = useState<QuizAnswer | null>(null);
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState("");
@@ -805,9 +675,6 @@ export default function EzQuizApp() {
     } catch (cause) { notify((cause as Error).message); } finally { setBusy(false); }
   }
 
-  const finishQuiz = useCallback((result: QuizAnswer) => { setPlayingId(null); setFinished(result); setUser((current) => current ? { ...current, xp: current.xp + result.xp } : current); refresh(); }, []);
-  const closeFinish = () => { setFinished(null); setView("home"); };
-
   if (loading && !user) return <main className="grid min-h-screen place-items-center"><div className="flex items-center gap-3 text-[12px] font-bold text-[#85858d]"><span className="grid size-10 place-items-center rounded-xl bg-[#fff0eb] text-[#ff6846]"><Zap size={18} fill="currentColor" /></span><LoaderCircle className="animate-spin" size={17} /> Menyiapkan ruang belajar...</div></main>;
   if (!user) return <AuthView onLogin={(nextUser) => { setUser(nextUser); setView("home"); }} />;
 
@@ -828,7 +695,7 @@ export default function EzQuizApp() {
     return <div className="space-y-5"><WelcomeBanner user={user!} xp={level} />
       <GamificationCard xp={user!.xp} history={history} />
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3"><StatCard animated delay={90} icon={<Zap size={18} />} label="TOTAL XP" value={user!.xp.toLocaleString("id-ID")} helper="XP yang sudah kamu kumpulkan" tone="orange" trend="Naik level" /><StatCard animated delay={170} icon={<Award size={18} />} label="LEVEL SAAT INI" value={`${level.level} · ${level.title}`} helper={level.has_next ? `${level.next - level.current} XP menuju level berikutnya` : "Level maksimum tercapai"} tone="purple" /><StatCard animated delay={250} icon={<Target size={18} />} label="KUIS MENUNGGU" value={pendingCount} helper={`${completedCount} tantangan sudah selesai`} tone="green" /></div>
-      <div className="grid gap-4 lg:grid-cols-[1.55fr_0.85fr]"><Panel><PanelHeading eyebrow="TANTANGAN KELAS" title="Kuis untukmu" action={<Pill tone="orange">{assignments.length} kuis</Pill>} /><AssignmentList assignments={assignments.slice(0, 5)} onPlay={setPlayingId} /></Panel><Leaderboard leaders={leaders} /></div>
+      <div className="grid gap-4 lg:grid-cols-[1.55fr_0.85fr]"><Panel><PanelHeading eyebrow="TANTANGAN KELAS" title="Kuis untukmu" action={<Pill tone="orange">{assignments.length} kuis</Pill>} /><AssignmentList assignments={assignments.slice(0, 5)} onPlay={(id) => router.push(`/play/${id}`)} /></Panel><Leaderboard leaders={leaders} /></div>
     </div>;
   }
 
@@ -848,15 +715,13 @@ export default function EzQuizApp() {
       <div className="mt-auto"><div className="relative overflow-hidden rounded-2xl bg-[#24252b] p-4 text-white"><span className="grid size-8 place-items-center rounded-xl bg-white/10 text-[#ff886c]"><Sparkles size={15} /></span><b className="mt-3 block text-[11px]">{teacher ? "Belajar lebih bermakna" : "Terus jaga streak!"}</b><p className="mt-1 text-[9px] leading-[1.6] text-white/55">{teacher ? "Kuis singkat membuat latihan terasa menyenangkan." : "Sedikit progres setiap hari membawa hasil besar."}</p><span className="absolute -bottom-4 -right-2 text-6xl text-white/[0.05]">✳</span></div><button type="button" onClick={() => void logout()} className="mt-4 flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[11px] font-bold text-[#888991] hover:bg-[#f6f6f7] hover:text-[#45464d]"><LogOut size={16} /> Keluar</button></div>
     </aside>
     <div className="min-w-0 lg:col-start-2"><header className="sticky top-0 z-20 flex min-h-[77px] items-center justify-between border-b border-[#e9e9ec] bg-[#f8f8f8]/90 px-4 backdrop-blur-xl sm:px-7 lg:px-10"><div className="flex items-center gap-3"><span className="grid size-9 place-items-center rounded-xl bg-[#fff0eb] text-[#ed6243] lg:hidden"><Zap size={17} fill="currentColor" /></span><div><SectionLabel>{teacher ? "RUANG GURU" : "RUANG BELAJAR"}</SectionLabel><h1 className="mt-0.5 text-[15px] font-extrabold tracking-[-.3px] text-[#292a30]">{pageTitle}</h1></div></div><div className="flex items-center gap-2.5"><Pill tone={teacher ? "purple" : "orange"}>{teacher ? <><UsersRound size={12} />{students.length} murid</> : <><Zap size={12} fill="currentColor" />{user.xp.toLocaleString("id-ID")} XP</>}</Pill><Avatar name={user.name} /><div className="hidden min-w-[95px] sm:block"><b className="block max-w-[130px] truncate text-[10px] font-extrabold text-[#44454c]">{user.name}</b><small className="mt-0.5 block text-[9px] text-[#9999a0]">{teacher ? "Guru" : `Level ${level.level} student`}</small></div><button type="button" className="hidden rounded-lg p-1 text-[#9a9aa1] hover:bg-white md:block" aria-label="Menu pengguna"><ChevronDown size={15} /></button></div></header>
-      <main className="mx-auto max-w-[1390px] px-4 pb-28 pt-5 sm:px-7 sm:pt-7 lg:px-10 lg:pb-10">{loadError ? <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f5d5cf] bg-[#fff3f0] px-4 py-3 text-[11px] font-semibold text-[#b94b3b]"><span>{loadError}</span><Button variant="secondary" className="!min-h-8 !text-[10px]" onClick={refresh}>Coba lagi</Button></div> : null}{loading ? <div className="grid min-h-[350px] place-items-center"><div className="flex items-center gap-2 text-[11px] font-semibold text-[#898991]"><LoaderCircle className="animate-spin text-[#ff6846]" size={17} /> Memuat data kelas...</div></div> : view === "home" ? teacher ? teacherHome() : studentHome() : view === "quizzes" && teacher ? teacherQuizzes() : view === "students" && teacher ? teacherStudents() : !teacher && view === "assignments" ? <div className="animate-enter"><div className="mb-5"><SectionLabel>PERJALANAN BELAJARMU</SectionLabel><h2 className="mt-2 text-[25px] font-black tracking-[-1px] text-[#24252b]">Kuis saya</h2><p className="mt-1 text-[11px] text-[#92939a]">Lanjutkan tantangan atau lihat pencapaianmu.</p></div><Panel><PanelHeading eyebrow="TANTANGAN KELAS" title="Semua kuis" action={<Pill tone="orange">{assignments.length} kuis</Pill>} /><AssignmentList assignments={assignments} onPlay={setPlayingId} /></Panel></div> : !teacher && view === "history" ? <div className="animate-enter"><div className="mb-5"><SectionLabel>PEMBAHASAN BELAJARMU</SectionLabel><h2 className="mt-2 text-[25px] font-black tracking-[-1px] text-[#24252b]">Riwayat kuis</h2><p className="mt-1 text-[11px] text-[#92939a]">Lihat kembali soal, jawabanmu, kunci, dan penjelasannya.</p></div><Panel><PanelHeading eyebrow="ARSIP HASIL" title={`${history.length} kuis selesai`} action={<Pill tone="purple"><History size={12} /> Lihat detail</Pill>} /><HistoryList history={history} onDetail={(entry) => { setHistoryEntry(entry); setModal("history-detail"); }} /></Panel></div> : teacherHome()}</main>
+      <main className="mx-auto max-w-[1390px] px-4 pb-28 pt-5 sm:px-7 sm:pt-7 lg:px-10 lg:pb-10">{loadError ? <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f5d5cf] bg-[#fff3f0] px-4 py-3 text-[11px] font-semibold text-[#b94b3b]"><span>{loadError}</span><Button variant="secondary" className="!min-h-8 !text-[10px]" onClick={refresh}>Coba lagi</Button></div> : null}{loading ? <div className="grid min-h-[350px] place-items-center"><div className="flex items-center gap-2 text-[11px] font-semibold text-[#898991]"><LoaderCircle className="animate-spin text-[#ff6846]" size={17} /> Memuat data kelas...</div></div> : view === "home" ? teacher ? teacherHome() : studentHome() : view === "quizzes" && teacher ? teacherQuizzes() : view === "students" && teacher ? teacherStudents() : !teacher && view === "assignments" ? <div className="animate-enter"><div className="mb-5"><SectionLabel>PERJALANAN BELAJARMU</SectionLabel><h2 className="mt-2 text-[25px] font-black tracking-[-1px] text-[#24252b]">Kuis saya</h2><p className="mt-1 text-[11px] text-[#92939a]">Lanjutkan tantangan atau lihat pencapaianmu.</p></div><Panel><PanelHeading eyebrow="TANTANGAN KELAS" title="Semua kuis" action={<Pill tone="orange">{assignments.length} kuis</Pill>} /><AssignmentList assignments={assignments} onPlay={(id) => router.push(`/play/${id}`)} /></Panel></div> : !teacher && view === "history" ? <div className="animate-enter"><div className="mb-5"><SectionLabel>PEMBAHASAN BELAJARMU</SectionLabel><h2 className="mt-2 text-[25px] font-black tracking-[-1px] text-[#24252b]">Riwayat kuis</h2><p className="mt-1 text-[11px] text-[#92939a]">Lihat kembali soal, jawabanmu, kunci, dan penjelasannya.</p></div><Panel><PanelHeading eyebrow="ARSIP HASIL" title={`${history.length} kuis selesai`} action={<Pill tone="purple"><History size={12} /> Lihat detail</Pill>} /><HistoryList history={history} onDetail={(entry) => { setHistoryEntry(entry); setModal("history-detail"); }} /></Panel></div> : teacherHome()}</main>
     </div>
     <nav aria-label="Navigasi utama" className="fixed inset-x-0 bottom-0 z-30 flex justify-around border-t border-[#e9e9ec] bg-white/95 px-3 pb-[max(8px,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl lg:hidden">{navItems.map((item) => <button type="button" key={item.id} onClick={() => changeView(item.id)} className={cx("flex min-w-[76px] flex-col items-center gap-1 rounded-xl px-3 py-2 text-[9px] font-bold", view === item.id ? "text-[#ed6243]" : "text-[#96969e]")}>{item.icon}{item.label}</button>)}<button type="button" onClick={() => void logout()} className="flex min-w-[60px] flex-col items-center gap-1 rounded-xl px-3 py-2 text-[9px] font-bold text-[#96969e]"><LogOut size={17} />Keluar</button></nav>
     {modal === "student" && <Dialog title="Tambah murid" subtitle="Bagikan username dan password ini kepada murid." eyebrow="AKUN KELAS" onClose={() => setModal(null)}><form className="mt-5 space-y-4" onSubmit={(event) => { event.preventDefault(); void addStudent(Object.fromEntries(new FormData(event.currentTarget).entries())); }}><Field label="Nama lengkap" name="name" placeholder="cth. Naya Putri" required /><Field label="Username" name="username" placeholder="cth. nayaputri" minLength={3} required /><Field label="Password awal" name="password" type="password" placeholder="Minimal 8 karakter" minLength={8} required /><Button className="w-full" disabled={busy}>{busy ? <LoaderCircle size={15} className="animate-spin" /> : <Plus size={14} />} Buat akun murid</Button></form></Dialog>}
     {modal === "quiz" && <Dialog title="Kuis baru" subtitle="Tambahkan pertanyaan pilihan ganda untuk kelasmu." eyebrow="BUAT MATERI LATIHAN" wide onClose={() => setModal(null)}><QuizEditor busy={busy} onSubmit={(values) => void createQuiz(values)} /></Dialog>}
     {modal === "edit" && editingQuiz && <Dialog title="Ubah kuis" subtitle="Perbarui pertanyaan, pilihan jawaban, atau pengaturan waktu." eyebrow="PENGATURAN MATERI" wide onClose={() => { setModal(null); setEditingQuiz(null); }}><QuizEditor busy={busy} initial={editingQuiz} onSubmit={(values) => void updateQuiz(values)} /><div className="mt-5 border-t border-[#f0f0f2] pt-4"><Button variant="secondary" className="w-full !text-[#c0562f] hover:!bg-[#fff0ee]" disabled={busy} onClick={() => setConfirmState({ title: "Hapus kuis ini?", subtitle: "Kuis beserta seluruh tugas dan hasil murid akan dihapus permanen.", action: () => void deleteQuiz(editingQuiz.id) })}><Trash2 size={14} /> Hapus kuis</Button></div></Dialog>}
     {modal === "assign" && <Dialog title="Tugaskan kuis" subtitle="Pilih murid yang akan menerima kuis ini." eyebrow="BAGIKAN TANTANGAN" onClose={() => setModal(null)}>{!students.length ? <div className="mt-5"><EmptyState icon={<UsersRound size={21} />} title="Tambahkan murid terlebih dahulu" text="Buat akun murid sebelum memberi tugas." /></div> : <form className="mt-5 space-y-4" onSubmit={(event) => { event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget).entries()); void assignQuiz({ student_id: values.student_id, due_date: values.due_date, quiz_id: assignQuizId ?? values.quiz_pick }); }}><label className="block text-[11px] font-bold text-[#4f5059]">Pilih kuis<select name="quiz_pick" value={assignQuizId ?? ""} onChange={(event) => setAssignQuizId(event.target.value ? Number(event.target.value) : null)} required className="mt-2 w-full rounded-xl border border-[#e6e6e9] bg-white px-3.5 py-3 text-[12px] outline-none focus:border-[#ff8468]"><option value="">Pilih kuis...</option>{quizzes.map((quiz) => <option key={quiz.id} value={quiz.id}>{quiz.title} ({quiz.questions.length} soal)</option>)}</select></label><label className="block text-[11px] font-bold text-[#4f5059]">Pilih murid<select name="student_id" required defaultValue={studentDetail?.id ?? ""} className="mt-2 w-full rounded-xl border border-[#e6e6e9] bg-white px-3.5 py-3 text-[12px] outline-none focus:border-[#ff8468]"><option value="">Pilih murid...</option>{students.map((student) => <option key={student.id} value={student.id}>{student.name} (@{student.username})</option>)}</select></label><Field label="Tenggat (opsional)" name="due_date" type="date" /><Button className="w-full" disabled={busy}>{busy ? <LoaderCircle size={15} className="animate-spin" /> : <ArrowRight size={14} />} Kirim tugas</Button></form>}</Dialog>}
-    {playingId !== null && <QuizPlayer assignmentId={playingId} onClose={() => { setPlayingId(null); refresh(); }} onFinish={finishQuiz} />}
-    {finished && <FinishDialog result={finished} onClose={closeFinish} />}
     {modal === "history-detail" && historyEntry && <Dialog title={historyEntry.title} subtitle={`${historyEntry.correct}/${historyEntry.total} benar · +${historyEntry.earnedXP} XP`} eyebrow="PEMBAHASAN KUIS" wide onClose={() => { setModal(null); setHistoryEntry(null); }}><HistoryDetail entry={historyEntry} /></Dialog>}
     {modal === "student-detail" && studentDetail && <Dialog title={studentDetail.name} subtitle={`@${studentDetail.username} · ${studentDetail.xp.toLocaleString("id-ID")} XP · ${studentTasks.length} tugas`} eyebrow="DETAIL MURID" wide onClose={() => { setModal(null); setStudentDetail(null); setProfileMode(false); }}><div className="grid grid-cols-2 rounded-xl bg-[#f3f3f5] p-1" role="tablist" aria-label="Detail murid"><button type="button" role="tab" aria-selected={!profileMode} onClick={() => setProfileMode(false)} className={cx("rounded-[9px] px-3 py-2.5 text-[11px] font-bold transition", !profileMode ? "bg-white text-[#34353d] shadow-sm" : "text-[#8a8a93]")}>Tugas murid</button><button type="button" role="tab" aria-selected={profileMode} onClick={() => setProfileMode(true)} className={cx("rounded-[9px] px-3 py-2.5 text-[11px] font-bold transition", profileMode ? "bg-white text-[#34353d] shadow-sm" : "text-[#8a8a93]")}>Edit profil</button></div>{profileMode ? <StudentProfileForm student={studentDetail} busy={busy} onSubmit={(values) => void updateStudent(values)} /> : <StudentTasks tasks={studentTasks} disabled={busy} onReassign={(quizId) => { setAssignQuizId(quizId); setModal("assign"); }} onDelete={(assignmentId) => setConfirmState({ title: "Hapus tugas ini?", subtitle: "Hasil yang sudah selesai ikut terhapus.", action: () => void deleteAssignment(assignmentId) })} />}</Dialog>}
     {confirmState && <ConfirmDialog title={confirmState.title} subtitle={confirmState.subtitle} onCancel={() => setConfirmState(null)} onConfirm={() => { const run = confirmState.action; setConfirmState(null); run(); }} />}

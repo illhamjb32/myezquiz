@@ -379,6 +379,19 @@ export async function POST(request: NextRequest, context: { params: Promise<{ pa
       if (finished) await finalizeAttempt(sql, assignmentId, student.id, attempt.questions, answers, correct, xp);
       return json({ isCorrect, correctAnswer: question.answer, gain, xp, streak, finished, correct, total: attempt.questions.length, nextQuestion: nextIndex, explanation: question.explanation || null });
     }
+    if (path[0] === "start" && path[1] && /^\d+$/.test(path[1])) {
+      // Jam soal baru mulai saat murid menekan "Mulai", bukan saat halaman dimuat.
+      const student = await requireUser(request, "student");
+      const assignmentId = Number(path[1]);
+      const now = Math.floor(Date.now() / 1000);
+      const reset = await sql`UPDATE attempts t SET question_started_at = ${now}
+        FROM assignments a JOIN quizzes q ON q.id = a.quiz_id
+        LEFT JOIN results r ON r.assignment_id = a.id
+        WHERE t.assignment_id = ${assignmentId} AND a.id = ${assignmentId} AND a.student_id = ${student.id} AND r.id IS NULL
+        RETURNING t.current_question` as unknown as Array<{ current_question: number }>;
+      if (!reset.length) throw new ApiError("Sesi kuis tidak ditemukan atau sudah selesai.", 409);
+      return json({ serverNow: now, questionStartedAt: now, currentQuestion: Number(reset[0].current_question) });
+    }
     if (path[0] === "abandon" && path[1] && /^\d+$/.test(path[1])) {
       const student = await requireUser(request, "student");
       const assignmentId = Number(path[1]);
