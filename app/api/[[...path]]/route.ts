@@ -420,10 +420,18 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ pat
       ), cleared AS (
         DELETE FROM attempts WHERE assignment_id IN (SELECT id FROM assignments WHERE quiz_id = (SELECT id FROM updated))
         RETURNING assignment_id
+      ), removed AS (
+        DELETE FROM results r USING assignments a
+        WHERE a.quiz_id = (SELECT id FROM updated) AND r.assignment_id = a.id
+        RETURNING r.xp AS xp, a.student_id AS student_id
+      ), refund AS (
+        UPDATE users u SET xp = GREATEST(0, u.xp - refunds.total)
+        FROM (SELECT student_id, SUM(xp)::int AS total FROM removed GROUP BY student_id) AS refunds
+        WHERE u.id = refunds.student_id
       )
-      SELECT id, (SELECT COUNT(*) FROM cleared) AS cleared_attempts FROM updated LIMIT 1`;
+      SELECT id, (SELECT COUNT(*) FROM cleared) AS cleared_attempts, (SELECT COUNT(*) FROM removed) AS cleared_results FROM updated LIMIT 1`;
       if (!affected.length) throw new ApiError("Kuis tidak ditemukan.", 404);
-      return json({ ok: true, clearedAttempts: Number(affected[0].cleared_attempts) });
+      return json({ ok: true, clearedAttempts: Number(affected[0].cleared_attempts), clearedResults: Number(affected[0].cleared_results) });
     }
     if (path[0] === "students" && path[1] && /^\d+$/.test(path[1])) {
       const teacher = await requireUser(request, "teacher");
