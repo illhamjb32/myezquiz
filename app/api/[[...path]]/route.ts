@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { database } from "@/lib/db";
 import { createSessionToken, hashPassword, hashSessionToken, SESSION_COOKIE, verifyPassword } from "@/lib/auth";
 import { buildAnalytics, type AnalyticsAssignment } from "@/lib/analytics";
-import { createRateLimiter } from "@/lib/rate-limit";
+import { createDbRateLimiter, createRateLimiter } from "@/lib/rate-limit";
 
 type DbUser = { id: number; username: string; name: string; role: "teacher" | "student"; xp: number; password?: string; teacher_id?: number | null };
 type DbQuiz = { id: number; title: string; description: string; time_per_question: number; questions: Array<{ q: string; options: string[]; answer?: number; points?: number; explanation?: string; image?: string; optionImages?: Array<string | null> }> };
@@ -12,8 +12,9 @@ type QuizPayload = { title: string; desc: string; timePerQ: number; questions: D
 type AnswerRec = { selected: number | null; isCorrect: boolean; gain: number };
 type DbAttemptFields = { current_question: number; attempt_correct: number; attempt_xp: number; streak: number; question_started_at: number; answers: AnswerRec[] };
 
-// Pembatas laju in-memory: sekitar 10 percobaan login per 5 menit dan 30 jawaban per 10 detik.
-const loginLimiter = createRateLimiter({ limit: 10, windowMs: 5 * 60 * 1000 });
+// Login dijaga lintas instance lewat tabel rate_limits (serverless: memori tiap instance terpisah).
+// Pembatas jawaban cukup in-memory: hanya menahan burst per murid, bukan permukaan brute force.
+const LOGIN_LIMIT = { limit: 10, windowMs: 5 * 60 * 1000 };
 const answerLimiter = createRateLimiter({ limit: 30, windowMs: 10 * 1000 });
 
 function clientIp(request: NextRequest) {
@@ -287,7 +288,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ pa
     if (route === "/login") {
       const username = typeof data.username === "string" ? data.username.trim().toLowerCase() : "";
       const password = typeof data.password === "string" ? data.password : "";
-      const rate = loginLimiter.check(`${username}:${clientIp(request)}`);
+      const rate = await createDbRateLimiter(sql, LOGIN_LIMIT).check(`${username}:${clientIp(request)}`);
       if (!rate.allowed) return json({ error: "Terlalu banyak percobaan masuk. Coba lagi beberapa saat lagi." }, 429, { "Retry-After": String(Math.ceil(rate.retryAfterMs / 1000)) });
       const rows = await sql`SELECT id, username, name, role, xp, password FROM users WHERE username = ${username} LIMIT 1` as unknown as DbUser[];
       const user = rows[0];
@@ -297,6 +298,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ pa
       // Bersihkan sesi kedaluwarsa sekaligus saat login berhasil.
       await sql.transaction((tx) => [
         tx`DELETE FROM sessions WHERE expires_at < ${Math.floor(Date.now() / 1000)}`,
+        tx`DELETE FROM rate_limits WHERE reset_at < ${Math.floor(Date.now() / 1000) - 86400}`,
         tx`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (${hashSessionToken(token)}, ${user.id}, ${expiresAt})`,
       ]);
       return json({ user: publicUser(user) }, 200, sessionCookie(token));
